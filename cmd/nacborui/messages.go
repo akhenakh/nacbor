@@ -21,8 +21,19 @@ type detailLoadedMsg struct {
 	title       string
 	payloadType string
 	content     string
+	key         string // source key (KV detail) so exports can name files
+	raw         []byte // raw value bytes for the detail view
 }
 
-type logMsg string
+type exportMsg struct {
+	filename string
+	err      error
+}
+
+type logMsg struct {
+	subject string // NATS core watch subject
+	data    []byte // raw watched message bytes
+	text    string // formatted message for display
+}
 
 type errorMsg error

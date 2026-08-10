@@ -32,14 +32,24 @@ type appModel struct {
 	detailTitle string
 	detailType  string
 
+	// detailKey is the source key of the current detail view (KV only),
+	// used to name export files. detailRaw holds the raw value bytes.
+	detailKey string
+	detailRaw []byte
+
 	// detailItems is the list the current detail view was opened from, used
 	// for prev/next navigation. detailIndex is the index into that list.
 	detailItems []list.Item
 	detailIndex int
 
-	logCh       chan string
+	logCh       chan logMsg
 	logs        []string
 	watchCancel context.CancelFunc
+
+	// lastWatchSubject/lastWatchRaw hold the most recent message seen while
+	// watching a NATS core subject, used for exports from the watching view.
+	lastWatchSubject string
+	lastWatchRaw     []byte
 
 	width, height int
 }
@@ -102,9 +112,25 @@ func (m appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case detailLoadedMsg:
 		m.detailTitle = msg.title
 		m.detailType = msg.payloadType
+		m.detailKey = msg.key
+		m.detailRaw = msg.raw
 		m.vp.SetContent(msg.content)
 		m.vp.GotoTop()
 		m.state = stateDetailView
+		return m, nil
+
+	case exportMsg:
+		text := fmt.Sprintf("Exported to %s", msg.filename)
+		if msg.err != nil {
+			text = fmt.Sprintf("Export failed: %v", msg.err)
+		}
+		if m.state == stateWatching {
+			m.logs = append(m.logs, text)
+			m.vp.SetContent(strings.Join(m.logs, "\n"))
+			m.vp.GotoBottom()
+			return m, waitForMessage(m.logCh)
+		}
+		m.detailTitle = text
 		return m, nil
 
 	case errorMsg:
@@ -116,7 +142,9 @@ func (m appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case logMsg:
-		m.logs = append(m.logs, string(msg))
+		m.lastWatchSubject = msg.subject
+		m.lastWatchRaw = msg.data
+		m.logs = append(m.logs, msg.text)
 		m.vp.SetContent(strings.Join(m.logs, "\n"))
 		m.vp.GotoBottom()
 		return m, waitForMessage(m.logCh)
@@ -155,9 +183,17 @@ func (m appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 
+		case "e":
+			if base, raw, ok := m.exportTarget(); ok {
+				return m, exportDetail(base, raw, true)
+			}
+
 		case "r":
 			if m.state == stateStreamMsgList && m.currentStream != "" && m.itemList.FilterState() != list.Filtering {
 				return m, fetchStreamMsgs(m.js, m.currentStream)
+			}
+			if base, raw, ok := m.exportTarget(); ok {
+				return m, exportDetail(base, raw, false)
 			}
 
 		case "left", "right":
@@ -290,6 +326,25 @@ func (m appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
+// exportTarget resolves the filename stem and raw bytes for the current view
+// context (KV key detail, stream message detail, or last watched NATS core
+// message), returning ok=false when nothing is exportable.
+func (m appModel) exportTarget() (string, []byte, bool) {
+	switch {
+	case m.state == stateDetailView && m.currentBucket != "" && m.detailKey != "":
+		return m.detailKey, m.detailRaw, true
+	case m.state == stateDetailView && m.currentStream != "" && len(m.detailItems) > 0:
+		if it, ok := m.detailItems[m.detailIndex].(streamMsgItem); ok {
+			return it.subject, it.data, true
+		}
+	case m.state == stateWatching:
+		if m.lastWatchRaw != nil {
+			return m.lastWatchSubject, m.lastWatchRaw, true
+		}
+	}
+	return "", nil, false
+}
+
 func (m appModel) View() tea.View {
 	var content string
 
@@ -325,6 +380,9 @@ func (m appModel) View() tea.View {
 		if len(m.detailItems) > 0 {
 			nav = fmt.Sprintf("[%d/%d  ←prev  next→]", m.detailIndex+1, len(m.detailItems))
 		}
+		if _, _, ok := m.exportTarget(); ok {
+			nav += "  [e: export json  r: export raw]"
+		}
 		infoBar := lipgloss.JoinHorizontal(lipgloss.Left, header, " ", badge, "  ", nav)
 		content = lipgloss.JoinVertical(lipgloss.Left, infoBar, "", m.vp.View())
 
@@ -333,6 +391,11 @@ func (m appModel) View() tea.View {
 			Bold(true).
 			Foreground(lipgloss.Color("205")).
 			Render(" Watching NATS | Press 'esc' to go back")
+		if _, _, ok := m.exportTarget(); ok {
+			header = lipgloss.JoinHorizontal(lipgloss.Left, header, "  ", lipgloss.NewStyle().
+				Foreground(lipgloss.Color("205")).
+				Render("[e: export json (last msg)  r: export raw (last msg)]"))
+		}
 		content = lipgloss.JoinVertical(lipgloss.Left, header, "", m.vp.View())
 	}
 

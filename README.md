@@ -81,6 +81,30 @@ Inside the UI: pick a bucket/stream, navigate entries, and inspect decoded
 payloads alongside metadata (revision, created, delta, operation). Useful for
 exploring data that `nacbor kv list` would scroll past.
 
+#### Exporting entries
+
+From any detail view you can write the current entry to a file in the working
+directory:
+
+| Key | Action |
+| --- | --- |
+| `e` | decode the payload (CBOR, falling back to JSON) and save it as `<name>.json` |
+| `r` | save the raw value bytes verbatim as `<name>.raw` |
+
+The `<name>` used for the file is the KV key, the stream message subject, or —
+while watching a core NATS subject — the subject of the most recently received
+message. `/`, `*` and `>` in names are replaced with `_` so they stay
+filesystem-safe. The header shows the exported filename on success (or the
+error, if the export failed).
+
+```text
+# in a KV key or stream message detail view
+[e: export json  r: export raw]
+
+# while watching a core NATS subject
+[e: export json (last msg)  r: export raw (last msg)]
+```
+
 ## CBOR codec
 
 - **Encoder**: `PreferredUnsortedEncOptions` + `ByteSliceLaterFormatBase64`,

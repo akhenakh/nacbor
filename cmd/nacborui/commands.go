@@ -2,11 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/akhenakh/nacbor/internal/cborcodec"
 
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
@@ -110,6 +115,8 @@ func fetchKVValue(js jetstream.JetStream, bucket, key string) tea.Cmd {
 			title:       fmt.Sprintf("%s > %s (Rev: %d)", bucket, key, entry.Revision()),
 			payloadType: payloadType,
 			content:     content,
+			key:         key,
+			raw:         entry.Value(),
 		}
 	}
 }
@@ -168,13 +175,48 @@ func fetchStreamMsgs(js jetstream.JetStream, stream string) tea.Cmd {
 	}
 }
 
-func waitForMessage(ch <-chan string) tea.Cmd {
+func waitForMessage(ch <-chan logMsg) tea.Cmd {
 	return func() tea.Msg {
 		msg, ok := <-ch
 		if !ok {
 			return nil
 		}
-		return logMsg(msg)
+		return msg
+	}
+}
+
+// sanitizeFilename makes a key or subject safe to use as a file name stem.
+func sanitizeFilename(s string) string {
+	return strings.NewReplacer("/", "_", "\\", "_", "*", "_", ">", "_").Replace(s)
+}
+
+// exportDetail writes the current detail value to a file in the working
+// directory. With asJSON it decodes the payload (CBOR, falling back to JSON)
+// and writes <key>.json; otherwise it writes the raw bytes to <key>.raw.
+func exportDetail(key string, raw []byte, asJSON bool) tea.Cmd {
+	return func() tea.Msg {
+		stem := sanitizeFilename(key)
+		if asJSON {
+			filename := stem + ".json"
+			v, err := cborcodec.Decode(raw)
+			if err != nil {
+				return exportMsg{filename: filename, err: err}
+			}
+			jb, err := json.MarshalIndent(v, "", "  ")
+			if err != nil {
+				return exportMsg{filename: filename, err: err}
+			}
+			if err := os.WriteFile(filename, append(jb, '\n'), 0o644); err != nil {
+				return exportMsg{filename: filename, err: err}
+			}
+			return exportMsg{filename: filename}
+		}
+
+		filename := stem + ".raw"
+		if err := os.WriteFile(filename, raw, 0o644); err != nil {
+			return exportMsg{filename: filename, err: err}
+		}
+		return exportMsg{filename: filename}
 	}
 }
 
@@ -184,6 +226,8 @@ func (m *appModel) stopWatch() {
 		m.watchCancel = nil
 	}
 	m.logs = nil
+	m.lastWatchSubject = ""
+	m.lastWatchRaw = nil
 	m.vp.SetContent("")
 }
 
@@ -196,10 +240,14 @@ func (m *appModel) startWatchNATS(subject string) {
 	go func() {
 		sub, err := m.nc.Subscribe(subject, func(msg *nats.Msg) {
 			_, content := formatPayload(msg.Data)
-			m.logCh <- fmt.Sprintf("[%s]\n%s\n", msg.Subject, content)
+			m.logCh <- logMsg{
+				subject: msg.Subject,
+				data:    msg.Data,
+				text:    fmt.Sprintf("[%s]\n%s\n", msg.Subject, content),
+			}
 		})
 		if err != nil {
-			m.logCh <- fmt.Sprintf("Error subscribing: %v", err)
+			m.logCh <- logMsg{text: fmt.Sprintf("Error subscribing: %v", err)}
 			return
 		}
 		defer sub.Unsubscribe()

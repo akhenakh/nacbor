@@ -109,7 +109,7 @@ func main() {
 		browseList: bList,
 		itemList:   iList,
 		vp:         viewport.New(),
-		logCh:      make(chan string, 100),
+		logCh:      make(chan logMsg, 100),
 	}
 
 	p := tea.NewProgram(m)
