@@ -29,7 +29,7 @@ Pre-built binaries for Linux/macOS/Windows (both `nacbor` and `nacborui`,
 packed in a single tar.gz per platform) are published on the
 [Releases page](https://github.com/akhenakh/nacbor/releases).
 
-Requires Go 1.26+. Verify against a running JetStream-enabled server:
+Requires Go 1.27+. Verify against a running JetStream-enabled server:
 
 ```bash
 nats-server -js &
